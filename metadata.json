@@ -1,0 +1,6 @@
+{
+  "name": "Retro Snake 3310",
+  "description": "Retro Nokia 3310 style snake game featuring infinite gameplay where the snake never dies, wrap-around walls, tactile keypad, and classic pixel matrix.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
