@@ -110,6 +110,10 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          # Set versionCode from the GitHub Actions run number. Never rename this workflow file, because that resets run numbers and versionCode must never go down.
+          export VERSION_CODE="${{ github.run_number }}"
+          # Set versionName from the RELEASE_TAG env variable with any leading "v" removed (example: v1.2 -> 1.2).
+          export VERSION_NAME="${RELEASE_TAG#v}"
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease
 
@@ -142,6 +146,8 @@ jobs:
             echo "ERROR: Built APK is marked debuggable!"
             exit 1
           fi
+          # Print only the APK versionCode and versionName so you can confirm they increased.
+          "$AAPT2" dump badging "$APK_PATH" | grep -o "versionCode='[^']*' versionName='[^']*'"
           echo "Verified: APK is a non-debuggable release build."
 
       # Rename the APK to RetroSnake-<tag>.apk and publish it on a new GitHub Release.

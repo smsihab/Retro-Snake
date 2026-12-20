@@ -16,8 +16,10 @@ android {
     applicationId = "com.aistudio.retrosnake.knxzpt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    // Read versionCode from GitHub Actions (falls back to 1 locally). Never rename release.yml or run numbers reset and versionCode must never go down.
+    versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
+    // Read versionName from the release tag in GitHub Actions (falls back to "1.0" locally).
+    versionName = System.getenv("VERSION_NAME") ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
