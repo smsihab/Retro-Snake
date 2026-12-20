@@ -1,0 +1,164 @@
+name: Build and Release APK
+
+# Run this workflow manually from the Actions tab and enter a version tag (for example v1.0).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (example: v1.0)"
+        required: true
+        type: string
+
+# Allow this workflow to create GitHub Releases and attach the APK.
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+
+    steps:
+      # Download the repository source code onto the runner.
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # Install Java 21 (Temurin), which Gradle 9.3.1 and AGP 9.1.1 need to run the build.
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # Set up Gradle using the project's existing wrapper (Gradle 9.3.1) and enable caching.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # Check that the release tag and all required signing secrets are present without printing any secret values.
+      - name: Check tag and signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_TAG:-}" ]; then
+            echo "ERROR: Release tag input is empty."
+            exit 1
+          fi
+          case "$RELEASE_TAG" in
+            *[!A-Za-z0-9._+-]*|.*|*..)
+              echo "ERROR: Tag contains unsupported characters. Use values like v1.0 or v1.0.1."
+              exit 1
+              ;;
+          esac
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "ERROR: Secret KEYSTORE_BASE64 is missing."
+            exit 1
+          fi
+          if [ -z "${STORE_PASSWORD:-}" ]; then
+            echo "ERROR: Secret STORE_PASSWORD is missing."
+            exit 1
+          fi
+          if [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "ERROR: Secret KEY_PASSWORD is missing."
+            exit 1
+          fi
+          echo "Tag and required secret checks passed."
+
+      # Accept Android SDK licenses so Gradle can automatically download any missing SDK parts (like API 36.1).
+      - name: Accept Android SDK licenses
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT is not set."
+            exit 1
+          fi
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools."
+            exit 1
+          fi
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          STATUS="${PIPESTATUS[1]}"
+          set -o pipefail
+          if [ "$STATUS" -ne 0 ]; then
+            echo "ERROR: Failed to accept Android SDK licenses."
+            exit 1
+          fi
+          echo "Android SDK licenses accepted."
+
+      # Decode the base64 keystore secret into a temporary folder outside the project directory.
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
+          chmod 600 "$RUNNER_TEMP/my-upload-key.jks"
+          test -s "$RUNNER_TEMP/my-upload-key.jks"
+          echo "Keystore decoded to temporary runner storage."
+
+      # Build the release APK using the project's existing signingConfigs.release environment variables.
+      - name: Build release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease
+
+      # Check the APK signature digest (SHA-256 only) and fail if the APK is debuggable.
+      - name: Verify APK signature and release mode
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Expected APK not found at $APK_PATH"
+            exit 1
+          fi
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          BUILD_TOOLS_DIR="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            echo "ERROR: No Android SDK build-tools directory found."
+            exit 1
+          fi
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+
+          DIGEST="$("$APKSIGNER" verify --print-certs "$APK_PATH" | awk -F': ' '/certificate SHA-256 digest:/{print $2; exit}')"
+          if [ -z "$DIGEST" ]; then
+            echo "ERROR: Could not read SHA-256 certificate digest from APK."
+            exit 1
+          fi
+          echo "APK SHA-256 certificate digest: $DIGEST"
+
+          if "$AAPT2" dump badging "$APK_PATH" | grep -qi "application-debuggable"; then
+            echo "ERROR: Built APK is marked debuggable!"
+            exit 1
+          fi
+          echo "Verified: APK is a non-debuggable release build."
+
+      # Rename the APK to RetroSnake-<tag>.apk and publish it on a new GitHub Release.
+      - name: Rename APK and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="$RUNNER_TEMP/RetroSnake-${RELEASE_TAG}.apk"
+          cp "$SRC_APK" "$OUT_APK"
+          gh release create "$RELEASE_TAG" "$OUT_APK" \
+            --title "Retro Snake ${RELEASE_TAG}" \
+            --notes "Release build ${RELEASE_TAG}"
+
+      # Remove the temporary keystore file even if an earlier step fails.
+      - name: Clean up temporary keystore
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/my-upload-key.jks"
